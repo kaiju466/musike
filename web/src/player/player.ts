@@ -852,12 +852,20 @@ function syncPositionState() {
 
 if (systemMedia) {
   const p = () => usePlayer.getState();
-  systemMedia.onAction((action, position) => {
+  systemMedia.onAction((action, position, trackId) => {
     if (action === "play" && p().status !== "playing") p().toggle();
     else if (action === "pause" && p().status === "playing") p().toggle();
     else if (action === "next") p().next();
     else if (action === "previous") p().prev();
     else if (action === "seek" && position != null) p().seek(position);
+    else if (action === "playTrack" && trackId) {
+      const library = useLibrary.getState();
+      const track = [...library.favorites, ...library.history, ...library.playlists.flatMap((playlist) => playlist.tracks)].find(
+        (item) => item.id === trackId,
+      );
+      console.info("[MusikePlayback] playTrack action", { trackId, found: !!track, libraryLoaded: library.status });
+      if (track) p().playTrack(track);
+    }
   });
 }
 

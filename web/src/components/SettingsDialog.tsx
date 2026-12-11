@@ -7,6 +7,7 @@ import {
   TranslateIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
+import { App } from "@capacitor/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LANGUAGES, useI18n, useT, type Lang } from "../i18n";
 import { capabilities, type Channel } from "../lib/api";
@@ -94,6 +95,7 @@ export function SettingsDialog() {
   const setTheme = useUi((s) => s.setTheme);
   const { info, status, load, update } = useSystem();
   const [channel, setChannel] = useState<Channel>("stable");
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const logBox = useRef<HTMLPreElement>(null);
   const t = useT();
   const lang = useI18n((s) => s.lang);
@@ -102,6 +104,13 @@ export function SettingsDialog() {
   useEffect(() => {
     if (open) void load();
   }, [open, load]);
+
+  useEffect(() => {
+    if (!open) return;
+    void App.getInfo()
+      .then(({ version }) => setAppVersion(version))
+      .catch(() => setAppVersion(null));
+  }, [open]);
 
   useEffect(() => {
     if (info) setChannel(info.ytdlp.channel);
@@ -151,6 +160,14 @@ export function SettingsDialog() {
             ]}
           />
           <AccentPicker />
+        </section>
+
+        <section className="flex flex-col gap-2">
+          <h3 className="text-xs font-medium text-fg-3">{t.settings.about}</h3>
+          <div className="flex items-center justify-between rounded-[16px] bg-surface-1 px-4 py-3 ring-1 ring-line">
+            <span className="text-sm font-medium">{t.settings.version}</span>
+            <span className="font-mono text-sm text-fg-2">{appVersion ?? t.settings.noVersion}</span>
+          </div>
         </section>
 
         <section className="flex flex-col gap-2">

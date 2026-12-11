@@ -15,10 +15,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.media.browse.MediaBrowser;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -26,6 +29,13 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
@@ -37,12 +47,44 @@ import java.net.URL;
  */
 // A media-session notification doesn't need the notification permission (Android 13+ exempts it).
 @SuppressLint("NotificationPermission")
-public class PlaybackService extends Service {
+public class PlaybackService extends android.service.media.MediaBrowserService {
 
     private static final String TAG = "MusikePlayback";
     private static final String CHANNEL = "playback";
     private static final int NOTIFICATION_ID = 1;
     private static final String ACTION = "app.musike.android.action.";
+    private static final String ROOT = "root";
+    private static final String FAVORITES = "favorites";
+    private static final String PLAYLISTS = "playlists";
+    private static final String HISTORY = "history";
+    private static final String PLAYLIST_PREFIX = "playlist:";
+    private static final String TRACK_PREFIX = "track:";
+    private static final String LIBRARY_PREFS = "android_auto_library";
+    private static final String LIBRARY_SNAPSHOT = "snapshot";
+
+    private static final Map<String, TrackItem> tracks = new HashMap<>();
+    private static final List<TrackItem> favorites = new ArrayList<>();
+    private static final List<TrackItem> history = new ArrayList<>();
+    private static final Map<String, String> playlistNames = new HashMap<>();
+    private static final Map<String, List<TrackItem>> playlistTracks = new HashMap<>();
+
+    private static final class TrackItem {
+        final String id;
+        final String title;
+        final String artist;
+        final String album;
+        final String art;
+        final long durationMs;
+
+        TrackItem(String id, String title, String artist, String album, String art, long durationMs) {
+            this.id = id;
+            this.title = title;
+            this.artist = artist;
+            this.album = album;
+            this.art = art;
+            this.durationMs = durationMs;
+        }
+    }
 
     /** What the app last reported. */
     static final class NowPlaying {
@@ -64,12 +106,83 @@ public class PlaybackService extends Service {
     /** Receives the buttons pressed in the notification, on the lock screen or on headphones. */
     interface Listener {
         /** position is in seconds, or negative when the action has none. */
-        void onAction(String action, double position);
+        void onAction(String action, double position, String mediaId);
     }
 
     static final NowPlaying state = new NowPlaying();
     static Listener listener;
     private static PlaybackService instance;
+    private static String pendingTrackId;
+
+    /** Replaces the Android Auto browse snapshot sent by the WebView. */
+    private static synchronized boolean applyLibrary(String json) {
+        try {
+            JSONObject lib = new JSONObject(json);
+            tracks.clear();
+            favorites.clear();
+            history.clear();
+            playlistNames.clear();
+            playlistTracks.clear();
+            readTracks(lib.optJSONArray(FAVORITES), favorites);
+            readTracks(lib.optJSONArray(HISTORY), history);
+            JSONArray playlists = lib.optJSONArray(PLAYLISTS);
+            if (playlists != null) {
+                for (int i = 0; i < playlists.length(); i++) {
+                    JSONObject playlist = playlists.optJSONObject(i);
+                    if (playlist == null) continue;
+                    String id = playlist.optString("id", "");
+                    if (id.isEmpty()) continue;
+                    playlistNames.put(id, playlist.optString("name", "Playlist"));
+                    List<TrackItem> items = new ArrayList<>();
+                    readTracks(playlist.optJSONArray("tracks"), items);
+                    playlistTracks.put(id, items);
+                }
+            }
+            Log.i(TAG, "Android Auto library updated favorites=" + favorites.size()
+                + " playlists=" + playlistNames.size() + " history=" + history.size());
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "Could not update Android Auto library", e);
+            return false;
+        }
+    }
+
+    static synchronized void updateLibrary(Context context, String json) {
+        if (!applyLibrary(json)) return;
+        context.getSharedPreferences(LIBRARY_PREFS, MODE_PRIVATE)
+            .edit()
+            .putString(LIBRARY_SNAPSHOT, json)
+            .apply();
+        if (instance != null) {
+            instance.notifyChildrenChanged(ROOT);
+            instance.notifyChildrenChanged(FAVORITES);
+            instance.notifyChildrenChanged(PLAYLISTS);
+            instance.notifyChildrenChanged(HISTORY);
+            for (String id : playlistNames.keySet()) {
+                instance.notifyChildrenChanged(PLAYLIST_PREFIX + id);
+            }
+        }
+    }
+
+    private static void readTracks(JSONArray json, List<TrackItem> destination) {
+        if (json == null) return;
+        for (int i = 0; i < json.length(); i++) {
+            JSONObject t = json.optJSONObject(i);
+            if (t == null) continue;
+            String id = t.optString("id", "");
+            if (id.isEmpty()) continue;
+            TrackItem item = new TrackItem(
+                id,
+                t.optString("title", "Untitled"),
+                t.optString("artist", ""),
+                t.optString("album", ""),
+                t.optString("art", t.optString("thumb", "")),
+                Math.max(0, t.optLong("duration", 0) * 1000)
+            );
+            tracks.put(id, item);
+            destination.add(item);
+        }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaSession session;
@@ -101,10 +214,23 @@ public class PlaybackService extends Service {
         context.stopService(new Intent(context, PlaybackService.class));
     }
 
+    /** Delivers a track selected by Android Auto after the WebView plugin has loaded. */
+    static synchronized String takePendingTrackId() {
+        String id = pendingTrackId;
+        pendingTrackId = null;
+        return id;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        Log.i(TAG, "Media service created");
         instance = this;
+        String snapshot = getSharedPreferences(LIBRARY_PREFS, MODE_PRIVATE).getString(LIBRARY_SNAPSHOT, null);
+        if (snapshot != null && !snapshot.isEmpty()) {
+            Log.i(TAG, "Restoring Android Auto library snapshot");
+            applyLibrary(snapshot);
+        }
         notifications = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         wakeLock = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Musike:playback");
         wakeLock.setReferenceCounted(false);
@@ -148,6 +274,30 @@ public class PlaybackService extends Service {
                 }
 
                 @Override
+                public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                    Log.i(TAG, "Android Auto playFromMediaId=" + mediaId + " listener=" + (listener != null));
+                    if (mediaId != null && mediaId.startsWith(TRACK_PREFIX)) {
+                        String id = mediaId.substring(TRACK_PREFIX.length());
+                        if (listener == null) {
+                            pendingTrackId = id;
+                            // Android restricts activity launches from background services. Put this media
+                            // service in the foreground before asking the WebView activity to start.
+                            goForeground(buildNotification());
+                            Intent launch = new Intent(PlaybackService.this, MainActivity.class)
+                                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            try {
+                                startActivity(launch);
+                                Log.i(TAG, "Launched MainActivity for pending track=" + id);
+                            } catch (RuntimeException e) {
+                                Log.w(TAG, "Could not launch MainActivity for pending track=" + id, e);
+                            }
+                        } else {
+                            emit("playTrack", -1, id);
+                        }
+                    }
+                }
+
+                @Override
                 public void onSeekTo(long positionMs) {
                     // Show the new position right away; the app confirms it once the audio gets there.
                     state.positionMs = positionMs;
@@ -159,6 +309,84 @@ public class PlaybackService extends Service {
             main
         );
         session.setActive(true);
+        setSessionToken(session.getSessionToken());
+    }
+
+    @Override
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
+        Log.i(TAG, "Android Auto getRoot client=" + clientPackageName + " uid=" + clientUid);
+        return new BrowserRoot(ROOT, null);
+    }
+
+    @Override
+    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
+        List<MediaBrowser.MediaItem> children = new ArrayList<>();
+        if (parentId != null) {
+            synchronized (PlaybackService.class) {
+                if (ROOT.equals(parentId)) {
+                    children.add(folder(FAVORITES, "Favorites"));
+                    children.add(folder(PLAYLISTS, "Playlists"));
+                    children.add(folder(HISTORY, "Recently played"));
+                } else if (FAVORITES.equals(parentId)) {
+                    addTracks(children, favorites);
+                } else if (HISTORY.equals(parentId)) {
+                    addTracks(children, history);
+                } else if (PLAYLISTS.equals(parentId)) {
+                    for (Map.Entry<String, String> playlist : playlistNames.entrySet()) {
+                        children.add(folder(PLAYLIST_PREFIX + playlist.getKey(), playlist.getValue()));
+                    }
+                } else if (parentId.startsWith(PLAYLIST_PREFIX)) {
+                    addTracks(children, playlistTracks.get(parentId.substring(PLAYLIST_PREFIX.length())));
+                }
+            }
+        } else {
+            Log.w(TAG, "Android Auto requested children with a null parent");
+        }
+        Log.i(TAG, "Android Auto loaded parent=" + parentId + " children=" + children.size());
+        result.sendResult(children);
+    }
+
+    @Override
+    public void onLoadItem(String itemId, Result<MediaBrowser.MediaItem> result) {
+        Log.i(TAG, "Android Auto loadItem=" + itemId);
+        if (itemId == null || !itemId.startsWith(TRACK_PREFIX)) {
+            result.sendResult(null);
+            return;
+        }
+        TrackItem track;
+        synchronized (PlaybackService.class) {
+            track = tracks.get(itemId.substring(TRACK_PREFIX.length()));
+        }
+        if (track == null) {
+            Log.w(TAG, "Android Auto could not resolve media item=" + itemId);
+            result.sendResult(null);
+            return;
+        }
+        result.sendResult(trackItem(track));
+    }
+
+    private static MediaBrowser.MediaItem folder(String id, String title) {
+        return new MediaBrowser.MediaItem(
+            new android.media.MediaDescription.Builder().setMediaId(id).setTitle(title).build(),
+            MediaBrowser.MediaItem.FLAG_BROWSABLE
+        );
+    }
+
+    private static void addTracks(List<MediaBrowser.MediaItem> destination, List<TrackItem> items) {
+        if (items == null) return;
+        for (TrackItem item : items) {
+            destination.add(trackItem(item));
+        }
+    }
+
+    private static MediaBrowser.MediaItem trackItem(TrackItem item) {
+        android.media.MediaDescription.Builder description = new android.media.MediaDescription.Builder()
+            .setMediaId(TRACK_PREFIX + item.id)
+            .setTitle(item.title)
+            .setSubtitle(item.artist);
+        if (!item.album.isEmpty()) description.setDescription(item.album);
+        if (!item.art.isEmpty()) description.setIconUri(Uri.parse(item.art));
+        return new MediaBrowser.MediaItem(description.build(), MediaBrowser.MediaItem.FLAG_PLAYABLE);
     }
 
     @Override
@@ -167,7 +395,7 @@ public class PlaybackService extends Service {
         if (action != null && action.startsWith(ACTION)) {
             String name = action.substring(ACTION.length());
             if (listener == null) {
-                // A leftover notification from an app Android already closed: there is no music to control.
+                // A leftover notification
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -186,30 +414,31 @@ public class PlaybackService extends Service {
     }
 
     @Override
-    public void onTaskRemoved(Intent rootIntent) {
-        // Swiping Musike away closes the page that plays the music, so the controls have nothing left to control.
-        stopSelf();
-    }
-
-    @Override
     public void onDestroy() {
         instance = null;
         releaseWakeLock();
         setNoisyReceiver(false);
-        session.setActive(false);
-        session.release();
+        if (session != null) {
+            session.setActive(false);
+            session.release();
+        }
         stopForeground(STOP_FOREGROUND_REMOVE);
-        notifications.cancel(NOTIFICATION_ID);
+        if (notifications != null) notifications.cancel(NOTIFICATION_ID);
         super.onDestroy();
     }
 
     @Override
     public IBinder onBind(Intent intent) {
-        return null;
+        Log.i(TAG, "Media service bound action=" + (intent == null ? null : intent.getAction()));
+        return super.onBind(intent);
     }
 
     private void emit(String action, double position) {
-        if (listener != null) listener.onAction(action, position);
+        emit(action, position, null);
+    }
+
+    private void emit(String action, double position, String mediaId) {
+        if (listener != null) listener.onAction(action, position, mediaId);
     }
 
     private void render() {

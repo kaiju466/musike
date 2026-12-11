@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { getT } from "../i18n";
 import { api } from "../lib/api";
 import type { Library, Playlist, Track } from "../lib/types";
+import { syncNativeLibrary } from "../native/media";
 import { toast } from "./ui";
 
 interface LibraryState extends Library {
@@ -34,6 +35,7 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     try {
       const lib = await api.library();
       set({ ...lib, status: "ready" });
+      syncNativeLibrary(lib);
     } catch {
       set({ status: "error" });
     }
@@ -167,3 +169,5 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     }
   },
 }));
+
+useLibrary.subscribe((state) => syncNativeLibrary({ favorites: state.favorites, playlists: state.playlists, history: state.history }));

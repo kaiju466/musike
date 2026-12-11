@@ -398,6 +398,8 @@ export const pt: Messages = {
     discord: "Mostrar no Discord",
     discordBody: "\"Ouvindo\" no seu perfil do Discord, enquanto uma música toca e o Discord está aberto",
     appearance: "Aparência",
+    about: "Sobre",
+    version: "Versão",
     theme: "Tema",
     dark: "Escuro",
     light: "Claro",

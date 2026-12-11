@@ -3,6 +3,7 @@ package app.musike.android;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -20,12 +21,23 @@ public class MusikePlaybackPlugin extends Plugin {
 
     @Override
     public void load() {
-        PlaybackService.listener = (action, position) -> {
+        PlaybackService.listener = (action, position, mediaId) -> {
+            Log.i("MusikePlayback", "Sending action=" + action + " id=" + mediaId + " to WebView");
             JSObject event = new JSObject();
             event.put("action", action);
             if (position >= 0) event.put("position", position);
+            if (mediaId != null) event.put("id", mediaId);
             notifyListeners("action", event);
         };
+        String pendingTrackId = PlaybackService.takePendingTrackId();
+        if (pendingTrackId != null) {
+            Log.i("MusikePlayback", "Sending pending playTrack id=" + pendingTrackId + " to WebView");
+            JSObject event = new JSObject();
+            event.put("action", "playTrack");
+            event.put("id", pendingTrackId);
+            // Retain this one-shot action until the WebView registers its listener after cold start.
+            main.post(() -> notifyListeners("action", event, true));
+        }
     }
 
     @PluginMethod
@@ -55,6 +67,14 @@ public class MusikePlaybackPlugin extends Plugin {
             else if (title != null) state.durationMs = 0; // a new track, not loaded yet
             PlaybackService.refresh(getContext());
         });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateLibrary(PluginCall call) {
+        String library = call.getString("library");
+        Log.i("MusikePlayback", "Native library update received length=" + (library == null ? 0 : library.length()));
+        if (library != null) PlaybackService.updateLibrary(getContext(), library);
         call.resolve();
     }
 

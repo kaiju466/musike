@@ -1,5 +1,6 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import type { SystemMedia } from "../lib/apiTypes";
+import type { Library } from "../lib/types";
 
 /**
  * Bridge to the app's Android side (MusikePlaybackPlugin.java): a foreground service with a media session,
@@ -15,13 +16,14 @@ interface PlaybackPlugin {
     position?: number;
     duration?: number;
   }): Promise<void>;
-  addListener(event: "action", fn: (e: { action: string; position?: number }) => void): Promise<PluginListenerHandle>;
+  updateLibrary(options: { library: string }): Promise<void>;
+  addListener(event: "action", fn: (e: { action: string; position?: number; id?: string }) => void): Promise<PluginListenerHandle>;
 }
 
 const noop = async () => {};
 const Playback = registerPlugin<PlaybackPlugin>("MusikePlayback", {
   // In a desktop browser (development), there is nothing to drive.
-  web: () => ({ update: noop, addListener: async () => ({ remove: noop }) }),
+  web: () => ({ update: noop, updateLibrary: noop, addListener: async () => ({ remove: noop }) }),
 });
 
 /**
@@ -59,9 +61,13 @@ const androidMedia: SystemMedia = {
     void Playback.update({ playing, position, duration: Number.isFinite(duration) ? duration : 0 });
   },
   onAction(handler) {
-    void Playback.addListener("action", (e) => handler(e.action as Parameters<typeof handler>[0], e.position));
+    void Playback.addListener("action", (e) => handler(e.action as Parameters<typeof handler>[0], e.position, e.id));
   },
 };
+
+export function syncNativeLibrary(library: Library) {
+  void Playback.updateLibrary({ library: JSON.stringify(library) });
+}
 
 const iosMedia: SystemMedia = {
   setTrack(track) {

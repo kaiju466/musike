@@ -415,6 +415,8 @@ export const en = {
     discord: "Show on Discord",
     discordBody: "\"Listening to\" on your Discord profile, while a song plays and Discord is open",
     appearance: "Appearance",
+    about: "About",
+    version: "Version",
     theme: "Theme",
     dark: "Dark",
     light: "Light",

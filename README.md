@@ -7,7 +7,7 @@
 **Your music, uninterrupted.**
 
 A personal music player for YouTube's catalog: any song or music video, as **audio** or **video**, with no ads, no account and no subscription.
-Runs as a **Windows**, **macOS** and **Linux** app, as an **Android**, **Android TV** and **iPhone** app that needs no computer, in any **browser** (installable PWA) and in **Docker**.
+as an **Android**, **Android Auto**, **Android TV** and **iPhone** app that needs no computer
 
 ![MIT license](https://img.shields.io/badge/license-MIT-c3ec52?style=flat-square&labelColor=121318)
 ![Windows, macOS and Linux](https://img.shields.io/badge/desktop-Windows%20%7C%20macOS%20%7C%20Linux-c3ec52?style=flat-square&labelColor=121318)
@@ -101,6 +101,7 @@ Musike started from the idea behind the old Discord music bots: a server that fe
 - Keeps playing with the screen off, with controls in the notification, on the lock screen and on headphones; pauses for calls and when headphones are unplugged
 - **iPhone:** the same app for iOS, installed with AltStore, SideStore or Sideloadly
 - **Android TV:** the same app appears in the TV launcher and switches to a bigger interface you navigate with the remote
+- **Android Auto:** Favorites, Playlists and Recently played appear in the car's media apps. Pick a track from the car screen and Musike plays it, with play, pause, next, previous and seek on the steering wheel or the head unit. The browse list is saved on the phone, so it still shows after a restart. See [docs/android-auto.md](docs/android-auto.md)
 - Audio only for now (no video mode)
 
 **Self-hosting**
@@ -227,7 +228,8 @@ On the phone, download `Musike-Setup-<version>-Android.apk` from the [latest rel
 - Your playlists and favorites live on the phone. To move them to or from a computer, use [backup to a file](#moving-your-library-backup) (on Android, Export opens the share sheet: save to Files or Drive, or send it to yourself).
 - **To update,** install the new APK over the old one. Your library stays.
 - Audio only for now: the video mode is available on the desktop app and in the browser.
-- **Android TV:** install the same APK on the TV (for example with a file manager app, or `adb install`). Musike shows up in the TV launcher and switches to a remote-friendly interface by itself.
+Musike shows up in the TV launcher and switches to a remote-friendly interface by itself.
+- **Android Auto:** connect the phone to a car's Android Auto screen (or the Desktop Head Unit for testing) and open Musike from the media apps. Open the library once on the phone first so the browse list is saved. Playback still runs through the Musike WebView, so the app's stream resolution must be available. Details and test steps are in [docs/android-auto.md](docs/android-auto.md).
 
 To build the APK yourself you need JDK 21 and the Android SDK (Android Studio installs both): `pnpm install && pnpm --filter @musike/mobile apk` (creates `release/Musike-Setup-<version>-Android.apk`; unsigned unless `mobile/android/keystore.properties` points to your signing key).
 

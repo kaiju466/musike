@@ -133,6 +133,23 @@ final class MusikeAudio {
 		});
 	}
 
+	/** Resolves a track natively and starts it, for next and previous while the WebView is frozen. */
+	void playTrack(String videoId) {
+		MusikeYouTube.resolve(videoId, "en", "US", new MusikeYouTube.Callback() {
+			@Override
+			public void onResult(String url, String mime, String title, double duration) {
+				load(url, 0);
+				play();
+			}
+
+			@Override
+			public void onError(String message) {
+				Log.w("MusikeAudio", "Could not resolve track " + videoId + ": " + message);
+				emit("error", message);
+			}
+		});
+	}
+
 	void pause() {
 		main.post(() -> {
 			if (player != null) player.pause();

@@ -6,6 +6,7 @@ import { desktop, type DesktopPresence } from "../lib/desktop";
 import { shuffled } from "../lib/format";
 import { offTopicSegments, type Segment } from "../lib/sponsorblock";
 import type { Track } from "../lib/types";
+import { syncNativeQueue } from "../native/media";
 import { useLibrary } from "../stores/library";
 import { openSettings } from "../stores/system";
 import { toast } from "../stores/ui";
@@ -281,6 +282,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       duration: track.duration,
       buffered: 0,
     });
+    syncNativeQueue(s.queue, index);
     // A loud track is turned down from its first second when its factor is known (looked up with the
     // previous track); otherwise as soon as it arrives.
     const mediaId = mediaIdFor(track, kind);
@@ -858,7 +860,15 @@ if (systemMedia) {
   systemMedia.onAction((action, position, trackId) => {
     if (action === "play" && p().status !== "playing") p().toggle();
     else if (action === "pause" && p().status === "playing") p().toggle();
-    else if (action === "next") p().next();
+    else if (action === "next" && trackId) {
+      const s = p();
+      const at = s.queue.findIndex((t) => t.id === trackId);
+      if (at >= 0 && at !== s.index) s.playTrack(s.queue[at]);
+    } else if (action === "previous" && trackId) {
+      const s = p();
+      const at = s.queue.findIndex((t) => t.id === trackId);
+      if (at >= 0 && at !== s.index) s.playTrack(s.queue[at]);
+    } else if (action === "next") p().next();
     else if (action === "previous") p().prev();
     else if (action === "shuffle") p().toggleShuffle();
     else if (action === "shufflePlaylist" && trackId) {

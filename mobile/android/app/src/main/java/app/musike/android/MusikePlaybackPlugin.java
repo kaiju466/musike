@@ -23,13 +23,17 @@ public class MusikePlaybackPlugin extends Plugin {
     @Override
     public void load() {
         audio = new MusikeAudio(this);
+        PlaybackService.nativeAudio = audio;
         PlaybackService.listener = (action, position, mediaId) -> {
             Log.i("MusikePlayback", "Sending action=" + action + " id=" + mediaId + " to WebView");
             JSObject event = new JSObject();
             event.put("action", action);
             if (position >= 0) event.put("position", position);
             if (mediaId != null) event.put("id", mediaId);
-            notifyListeners("action", event);
+            main.post(() -> {
+                resumeWebViewTimers();
+                notifyListeners("action", event);
+            });
         };
         String pendingTrackId = PlaybackService.takePendingTrackId();
         if (pendingTrackId != null) {
@@ -69,9 +73,14 @@ public class MusikePlaybackPlugin extends Plugin {
             if (shuffle != null) state.shuffle = shuffle;
             if (duration != null) state.durationMs = Math.max(0, Math.round(duration * 1000));
             else if (title != null) state.durationMs = 0; // a new track, not loaded yet
+            if (Boolean.TRUE.equals(playing)) resumeWebViewTimers();
             PlaybackService.refresh(getContext());
         });
         call.resolve();
+    }
+
+    private void resumeWebViewTimers() {
+        if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().resumeTimers();
     }
 
     @PluginMethod
@@ -126,6 +135,14 @@ public class MusikePlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setQueue(PluginCall call) {
+        String json = call.getString("queue");
+        int index = call.getInt("index", 0);
+        PlaybackService.setQueue(getContext(), json, index);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void updateLibrary(PluginCall call) {
         String library = call.getString("library");
         Log.i("MusikePlayback", "Native library update received length=" + (library == null ? 0 : library.length()));
@@ -136,6 +153,7 @@ public class MusikePlaybackPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         PlaybackService.listener = null;
+        PlaybackService.nativeAudio = null;
         PlaybackService.shutdown(getContext());
     }
 }

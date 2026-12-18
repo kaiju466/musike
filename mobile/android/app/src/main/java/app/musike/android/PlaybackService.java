@@ -117,6 +117,25 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
     private static PlaybackService instance;
     private static String pendingTrackId;
 
+    /** The queue the app is playing, kept natively so lock-screen and Android Auto buttons work without the WebView. */
+    static final List<TrackItem> queue = new ArrayList<>();
+    static int queueIndex = -1;
+    static MusikeAudio nativeAudio;
+
+    /** Stores the app's queue so next and previous can move through it natively. */
+    static synchronized void setQueue(Context context, String json, int index) {
+        try {
+            List<TrackItem> next = new ArrayList<>();
+            readTracks(new JSONArray(json), next);
+            queue.clear();
+            queue.addAll(next);
+            queueIndex = Math.max(-1, Math.min(index, queue.size() - 1));
+            Log.i(TAG, "Native queue set size=" + queue.size() + " index=" + queueIndex);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not set the native queue", e);
+        }
+    }
+
     /** Replaces the Android Auto browse snapshot sent by the WebView. */
     private static synchronized boolean applyLibrary(String json) {
         try {
@@ -253,11 +272,13 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
             new MediaSession.Callback() {
                 @Override
                 public void onPlay() {
+                    Log.i(TAG, "MediaSession onPlay listener=" + (listener != null));
                     emit("play", -1);
                 }
 
                 @Override
                 public void onPause() {
+                    Log.i(TAG, "MediaSession onPause listener=" + (listener != null));
                     emit("pause", -1);
                 }
 
@@ -268,12 +289,14 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
 
                 @Override
                 public void onSkipToNext() {
-                    emit("next", -1);
+                    Log.i(TAG, "MediaSession onSkipToNext listener=" + (listener != null));
+                    advanceNatively(1);
                 }
 
                 @Override
                 public void onSkipToPrevious() {
-                    emit("previous", -1);
+                    Log.i(TAG, "MediaSession onSkipToPrevious listener=" + (listener != null));
+                    advanceNatively(-1);
                 }
 
                 @Override
@@ -463,7 +486,36 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
     }
 
     private void emit(String action, double position, String mediaId) {
-        if (listener != null) listener.onAction(action, position, mediaId);
+        if (listener != null) {
+            listener.onAction(action, position, mediaId);
+        } else {
+            Log.w(TAG, "Dropped action=" + action + ": WebView listener is gone");
+        }
+    }
+
+    /** Moves through the native queue and plays the new track, so it works while the WebView is frozen. */
+    private void advanceNatively(int step) {
+        int next;
+        synchronized (PlaybackService.class) {
+            next = queueIndex + step;
+            if (queue.isEmpty() || next < 0 || next >= queue.size()) {
+                emit(step > 0 ? "next" : "previous", -1);
+                return;
+            }
+            queueIndex = next;
+            TrackItem track = queue.get(next);
+            state.title = track.title;
+            state.artist = track.artist;
+            state.album = track.album;
+            state.artwork = track.art;
+            state.durationMs = track.durationMs;
+            state.positionMs = 0;
+            state.positionAt = SystemClock.elapsedRealtime();
+            state.playing = true;
+            if (nativeAudio != null) nativeAudio.playTrack(track.id);
+        }
+        render();
+        emit(step > 0 ? "next" : "previous", -1, queue.get(next).id);
     }
 
     private void render() {

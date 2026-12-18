@@ -1,6 +1,6 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import type { SystemMedia } from "../lib/apiTypes";
-import type { Library } from "../lib/types";
+import type { Library, Track } from "../lib/types";
 
 /**
  * Bridge to the app's Android side (MusikePlaybackPlugin.java): a foreground service with a media session,
@@ -18,6 +18,7 @@ interface PlaybackPlugin {
     shuffle?: boolean;
   }): Promise<void>;
   updateLibrary(options: { library: string }): Promise<void>;
+  setQueue(options: { queue: string; index: number }): Promise<void>;
   audio(options: Record<string, unknown>): Promise<void>;
   addListener(event: "action", fn: (e: { action: string; position?: number; id?: string }) => void): Promise<PluginListenerHandle>;
 }
@@ -25,7 +26,7 @@ interface PlaybackPlugin {
 const noop = async () => {};
 const Playback = registerPlugin<PlaybackPlugin>("MusikePlayback", {
   // In a desktop browser (development), there is nothing to drive.
-  web: () => ({ update: noop, updateLibrary: noop, audio: noop, addListener: async () => ({ remove: noop }) }),
+  web: () => ({ update: noop, updateLibrary: noop, setQueue: noop, audio: noop, addListener: async () => ({ remove: noop }) }),
 });
 
 /**
@@ -69,6 +70,13 @@ const androidMedia: SystemMedia = {
 
 export function syncNativeLibrary(library: Library) {
   void Playback.updateLibrary({ library: JSON.stringify(library) });
+}
+
+export function syncNativeQueue(tracks: Track[], index: number) {
+  void Playback.setQueue({
+    queue: JSON.stringify(tracks.map((t) => ({ id: t.id, title: t.title, artist: t.artist, album: t.album ?? "", art: t.art || t.thumb || "", duration: t.duration }))),
+    index,
+  });
 }
 
 export function nativeAudioCommand(options: Record<string, unknown>) {

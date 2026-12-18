@@ -177,6 +177,38 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
         nativeAudio.playTrack(id);
     }
 
+    /** Shuffles a playlist natively for Android Auto "Shuffle All" with no WebView attached. */
+    private void startShuffledPlaylist(String playlistId) {
+        String snapshot = getSharedPreferences(LIBRARY_PREFS, MODE_PRIVATE).getString(LIBRARY_SNAPSHOT, null);
+        if (snapshot == null) return;
+        String firstId;
+        synchronized (PlaybackService.class) {
+            if (!applyLibrary(snapshot)) return;
+            List<TrackItem> items = playlistTracks.get(playlistId);
+            if (items == null || items.isEmpty()) return;
+            unshuffledQueue = new ArrayList<>(items);
+            List<TrackItem> shuffled = new ArrayList<>(items);
+            Collections.shuffle(shuffled);
+            queue.clear();
+            queue.addAll(shuffled);
+            queueIndex = 0;
+            TrackItem track = queue.get(0);
+            firstId = track.id;
+            state.shuffle = true;
+            state.title = track.title;
+            state.artist = track.artist;
+            state.album = track.album;
+            state.artwork = track.art;
+            state.durationMs = track.durationMs;
+            state.positionMs = 0;
+            state.positionAt = SystemClock.elapsedRealtime();
+            state.playing = true;
+        }
+        render();
+        if (nativeAudio == null) nativeAudio = newNativeAudio();
+        nativeAudio.playTrack(firstId);
+    }
+
     /** Plays a track natively when Android Auto starts it with no WebView attached, using the saved library. */
     private void startFromSnapshot(String id) {
         String snapshot = getSharedPreferences(LIBRARY_PREFS, MODE_PRIVATE).getString(LIBRARY_SNAPSHOT, null);
@@ -418,8 +450,21 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
                         } else {
                             emit("playTrack", -1, id);
                         }
-                    } else if (mediaId != null && mediaId.startsWith(SHUFFLE_ALL_PREFIX) && listener != null) {
-                        emit("shufflePlaylist", -1, mediaId.substring(SHUFFLE_ALL_PREFIX.length()));
+                    } else if (mediaId != null && mediaId.startsWith(SHUFFLE_ALL_PREFIX)) {
+                        String playlistId = mediaId.substring(SHUFFLE_ALL_PREFIX.length());
+                        if (listener == null) {
+                            startShuffledPlaylist(playlistId);
+                            goForeground(buildNotification());
+                            Intent launch = new Intent(PlaybackService.this, MainActivity.class)
+                                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            try {
+                                startActivity(launch);
+                            } catch (RuntimeException e) {
+                                Log.w(TAG, "Could not open the app from Android Auto", e);
+                            }
+                        } else {
+                            emit("shufflePlaylist", -1, playlistId);
+                        }
                     }
                 }
 

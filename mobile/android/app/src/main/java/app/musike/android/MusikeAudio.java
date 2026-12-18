@@ -4,6 +4,8 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -14,6 +16,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import android.content.Context;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import java.io.IOException;
@@ -28,10 +31,12 @@ import java.util.Map;
  */
 final class MusikeAudio {
 
-	private final Plugin plugin;
+	private final Context context;
+	private Plugin plugin;
 	private final Handler main = new Handler(Looper.getMainLooper());
 	private ExoPlayer player;
 	private boolean ended;
+	Runnable onEnded;
 	private final Runnable ticker = new Runnable() {
 		@Override
 		public void run() {
@@ -42,11 +47,24 @@ final class MusikeAudio {
 		}
 	};
 
-	MusikeAudio(Plugin plugin) {
+	MusikeAudio(Context context, Plugin plugin) {
+		this.context = context;
 		this.plugin = plugin;
 	}
 
+	void attach(Plugin plugin) {
+		this.plugin = plugin;
+	}
+
+	void detach() {
+		this.plugin = null;
+	}
+
 	void load(String url, double startAt) {
+		load(url, startAt, false);
+	}
+
+	private void load(String url, double startAt, boolean autoplay) {
 		main.post(() -> {
 			release();
 			if (url == null || url.isEmpty()) {
@@ -97,18 +115,25 @@ final class MusikeAudio {
 					}
 				};
 			};
-			player = new ExoPlayer.Builder(plugin.getContext())
-				.setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(plugin.getContext(), logging)))
+			player = new ExoPlayer.Builder(context)
+				.setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(context, logging)))
+				.setAudioAttributes(new AudioAttributes.Builder()
+					.setUsage(C.USAGE_MEDIA)
+					.setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+					.build(), true)
+				.setHandleAudioBecomingNoisy(true)
 				.build();
 			player.addListener(new Player.Listener() {
 				@Override
 				public void onPlaybackStateChanged(int state) {
+					Log.i("MusikeAudio", "state=" + state + " playWhenReady=" + player.getPlayWhenReady());
 					if (state == Player.STATE_READY) {
 						emit("ready", durationSeconds());
 						if (startAt > 0) seek(startAt);
 					} else if (state == Player.STATE_ENDED && !ended) {
 						ended = true;
 						emit("ended");
+						if (onEnded != null) onEnded.run();
 					}
 				}
 
@@ -119,6 +144,7 @@ final class MusikeAudio {
 				}
 			});
 			player.setMediaItem(MediaItem.fromUri(url));
+			player.setPlayWhenReady(autoplay);
 			player.prepare();
 			main.removeCallbacks(ticker);
 			main.post(ticker);
@@ -138,8 +164,7 @@ final class MusikeAudio {
 		MusikeYouTube.resolve(videoId, "en", "US", new MusikeYouTube.Callback() {
 			@Override
 			public void onResult(String url, String mime, String title, double duration) {
-				load(url, 0);
-				play();
+				load(url, 0, true);
 			}
 
 			@Override
@@ -221,6 +246,8 @@ final class MusikeAudio {
 
 	private void send(String event, JSObject data) {
 		String js = "window.__musikeAudioEvent && window.__musikeAudioEvent('" + event + "', " + data.toString() + ")";
-		main.post(() -> plugin.getBridge().eval(js, null));
+		main.post(() -> {
+			if (plugin != null) plugin.getBridge().eval(js, null);
+		});
 	}
 }

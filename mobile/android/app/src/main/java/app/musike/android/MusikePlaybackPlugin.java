@@ -22,8 +22,12 @@ public class MusikePlaybackPlugin extends Plugin {
 
     @Override
     public void load() {
-        audio = new MusikeAudio(this);
-        PlaybackService.nativeAudio = audio;
+        if (PlaybackService.nativeAudio == null) {
+            PlaybackService.nativeAudio = new MusikeAudio(getContext(), this);
+        } else {
+            PlaybackService.nativeAudio.attach(this);
+        }
+        audio = PlaybackService.nativeAudio;
         PlaybackService.listener = (action, position, mediaId) -> {
             Log.i("MusikePlayback", "Sending action=" + action + " id=" + mediaId + " to WebView");
             JSObject event = new JSObject();
@@ -153,7 +157,7 @@ public class MusikePlaybackPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         PlaybackService.listener = null;
-        PlaybackService.nativeAudio = null;
+        if (PlaybackService.nativeAudio != null) PlaybackService.nativeAudio.detach();
         PlaybackService.shutdown(getContext());
     }
 }

@@ -59,6 +59,7 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
     private static final String HISTORY = "history";
     private static final String PLAYLIST_PREFIX = "playlist:";
     private static final String TRACK_PREFIX = "track:";
+    private static final String PLAYLIST_TRACK_SEPARATOR = "|";
     private static final String LIBRARY_PREFS = "android_auto_library";
     private static final String LIBRARY_SNAPSHOT = "snapshot";
     private static final String SHUFFLE_ACTION = "app.musike.android.SHUFFLE";
@@ -120,6 +121,7 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
     /** The queue the app is playing, kept natively so lock-screen and Android Auto buttons work without the WebView. */
     static final List<TrackItem> queue = new ArrayList<>();
     static int queueIndex = -1;
+    private static List<TrackItem> unshuffledQueue = new ArrayList<>();
     static MusikeAudio nativeAudio;
 
     /** Stores the app's queue so next and previous can move through it natively. */
@@ -134,6 +136,74 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
         } catch (Exception e) {
             Log.w(TAG, "Could not set the native queue", e);
         }
+    }
+
+    private MusikeAudio newNativeAudio() {
+        MusikeAudio audio = new MusikeAudio(getApplicationContext(), null);
+        audio.onEnded = () -> {
+            if (listener == null) advanceNatively(1);
+        };
+        return audio;
+    }
+
+    /** Plays a playlist track in the playlist's order, so next and previous follow the playlist. */
+    private void startFromPlaylist(String playlistId, String id) {
+        String snapshot = getSharedPreferences(LIBRARY_PREFS, MODE_PRIVATE).getString(LIBRARY_SNAPSHOT, null);
+        if (snapshot == null) return;
+        synchronized (PlaybackService.class) {
+            if (!applyLibrary(snapshot)) return;
+            List<TrackItem> items = playlistTracks.get(playlistId);
+            if (items == null) return;
+            TrackItem track = tracks.get(id);
+            if (track == null) return;
+            queue.clear();
+            queue.addAll(items);
+            queueIndex = queue.indexOf(track);
+            if (queueIndex < 0) {
+                queue.add(0, track);
+                queueIndex = 0;
+            }
+            state.title = track.title;
+            state.artist = track.artist;
+            state.album = track.album;
+            state.artwork = track.art;
+            state.durationMs = track.durationMs;
+            state.positionMs = 0;
+            state.positionAt = SystemClock.elapsedRealtime();
+            state.playing = true;
+        }
+        render();
+        if (nativeAudio == null) nativeAudio = newNativeAudio();
+        nativeAudio.playTrack(id);
+    }
+
+    /** Plays a track natively when Android Auto starts it with no WebView attached, using the saved library. */
+    private void startFromSnapshot(String id) {
+        String snapshot = getSharedPreferences(LIBRARY_PREFS, MODE_PRIVATE).getString(LIBRARY_SNAPSHOT, null);
+        if (snapshot == null) return;
+        synchronized (PlaybackService.class) {
+            if (!applyLibrary(snapshot)) return;
+            TrackItem track = tracks.get(id);
+            if (track == null) return;
+            queue.clear();
+            queue.addAll(favorites);
+            queueIndex = queue.indexOf(track);
+            if (queueIndex < 0) {
+                queue.add(0, track);
+                queueIndex = 0;
+            }
+            state.title = track.title;
+            state.artist = track.artist;
+            state.album = track.album;
+            state.artwork = track.art;
+            state.durationMs = track.durationMs;
+            state.positionMs = 0;
+            state.positionAt = SystemClock.elapsedRealtime();
+            state.playing = true;
+        }
+        render();
+        if (nativeAudio == null) nativeAudio = newNativeAudio();
+        nativeAudio.playTrack(id);
     }
 
     /** Replaces the Android Auto browse snapshot sent by the WebView. */
@@ -273,12 +343,23 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
                 @Override
                 public void onPlay() {
                     Log.i(TAG, "MediaSession onPlay listener=" + (listener != null));
+                    if (listener == null && nativeAudio != null) {
+                        nativeAudio.play();
+                        state.playing = true;
+                        state.positionAt = SystemClock.elapsedRealtime();
+                        render();
+                    }
                     emit("play", -1);
                 }
 
                 @Override
                 public void onPause() {
                     Log.i(TAG, "MediaSession onPause listener=" + (listener != null));
+                    if (listener == null && nativeAudio != null) {
+                        nativeAudio.pause();
+                        state.playing = false;
+                        render();
+                    }
                     emit("pause", -1);
                 }
 
@@ -302,10 +383,27 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
                 @Override
                 public void onPlayFromMediaId(String mediaId, Bundle extras) {
                     Log.i(TAG, "Android Auto playFromMediaId=" + mediaId + " listener=" + (listener != null));
-                    if (mediaId != null && mediaId.startsWith(TRACK_PREFIX)) {
+                    if (mediaId != null && mediaId.startsWith(PLAYLIST_PREFIX) && mediaId.contains(PLAYLIST_TRACK_SEPARATOR)) {
+                        int split = mediaId.indexOf(PLAYLIST_TRACK_SEPARATOR);
+                        String playlistId = mediaId.substring(PLAYLIST_PREFIX.length(), split);
+                        String id = mediaId.substring(split + PLAYLIST_TRACK_SEPARATOR.length()).substring(TRACK_PREFIX.length());
+                        if (listener == null) {
+                            pendingTrackId = id;
+                            startFromPlaylist(playlistId, id);
+                            goForeground(buildNotification());
+                            Intent launch = new Intent(PlaybackService.this, MainActivity.class)
+                                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            try {
+                                startActivity(launch);
+                            } catch (Exception e) {
+                                Log.w(TAG, "Could not open the app from Android Auto", e);
+                            }
+                        }
+                    } else if (mediaId != null && mediaId.startsWith(TRACK_PREFIX)) {
                         String id = mediaId.substring(TRACK_PREFIX.length());
                         if (listener == null) {
                             pendingTrackId = id;
+                            startFromSnapshot(id);
                             // Android restricts activity launches from background services. Put this media
                             // service in the foreground before asking the WebView activity to start.
                             goForeground(buildNotification());
@@ -330,13 +428,21 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
                     // Show the new position right away; the app confirms it once the audio gets there.
                     state.positionMs = positionMs;
                     state.positionAt = SystemClock.elapsedRealtime();
+                    if (listener == null && nativeAudio != null) {
+                        nativeAudio.seek(positionMs / 1000.0);
+                    }
                     render();
                     emit("seek", positionMs / 1000.0);
                 }
 
                 @Override
                 public void onCustomAction(String action, Bundle extras) {
-                    if (SHUFFLE_ACTION.equals(action)) emit("shuffle", -1);
+                    if (!SHUFFLE_ACTION.equals(action)) return;
+                    if (listener != null) {
+                        emit("shuffle", -1);
+                    } else {
+                        toggleShuffleNatively();
+                    }
                 }
             },
             main
@@ -374,7 +480,7 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
                     if (items != null && !items.isEmpty()) {
                         children.add(shuffleAll(playlistId));
                     }
-                    addTracks(children, items);
+                    addTracks(children, items, playlistId);
                 }
             }
         } else {
@@ -387,20 +493,31 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
     @Override
     public void onLoadItem(String itemId, Result<MediaBrowser.MediaItem> result) {
         Log.i(TAG, "Android Auto loadItem=" + itemId);
-        if (itemId == null || !itemId.startsWith(TRACK_PREFIX)) {
+        if (itemId == null) {
+            result.sendResult(null);
+            return;
+        }
+        String playlistId = null;
+        String trackPart = itemId;
+        if (itemId.startsWith(PLAYLIST_PREFIX) && itemId.contains(PLAYLIST_TRACK_SEPARATOR)) {
+            int split = itemId.indexOf(PLAYLIST_TRACK_SEPARATOR);
+            playlistId = itemId.substring(PLAYLIST_PREFIX.length(), split);
+            trackPart = itemId.substring(split + PLAYLIST_TRACK_SEPARATOR.length());
+        }
+        if (!trackPart.startsWith(TRACK_PREFIX)) {
             result.sendResult(null);
             return;
         }
         TrackItem track;
         synchronized (PlaybackService.class) {
-            track = tracks.get(itemId.substring(TRACK_PREFIX.length()));
+            track = tracks.get(trackPart.substring(TRACK_PREFIX.length()));
         }
         if (track == null) {
             Log.w(TAG, "Android Auto could not resolve media item=" + itemId);
             result.sendResult(null);
             return;
         }
-        result.sendResult(trackItem(track));
+        result.sendResult(trackItem(track, playlistId));
     }
 
     private static MediaBrowser.MediaItem folder(String id, String title) {
@@ -421,15 +538,19 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
     }
 
     private static void addTracks(List<MediaBrowser.MediaItem> destination, List<TrackItem> items) {
+        addTracks(destination, items, null);
+    }
+
+    private static void addTracks(List<MediaBrowser.MediaItem> destination, List<TrackItem> items, String playlistId) {
         if (items == null) return;
         for (TrackItem item : items) {
-            destination.add(trackItem(item));
+            destination.add(trackItem(item, playlistId));
         }
     }
 
-    private static MediaBrowser.MediaItem trackItem(TrackItem item) {
+    private static MediaBrowser.MediaItem trackItem(TrackItem item, String playlistId) {
         android.media.MediaDescription.Builder description = new android.media.MediaDescription.Builder()
-            .setMediaId(TRACK_PREFIX + item.id)
+            .setMediaId(playlistId == null ? TRACK_PREFIX + item.id : PLAYLIST_PREFIX + playlistId + PLAYLIST_TRACK_SEPARATOR + TRACK_PREFIX + item.id)
             .setTitle(item.title)
             .setSubtitle(item.artist);
         if (!item.album.isEmpty()) description.setDescription(item.album);
@@ -516,6 +637,30 @@ public class PlaybackService extends android.service.media.MediaBrowserService {
         }
         render();
         emit(step > 0 ? "next" : "previous", -1, queue.get(next).id);
+    }
+
+    private void toggleShuffleNatively() {
+        synchronized (PlaybackService.class) {
+            state.shuffle = !state.shuffle;
+            if (state.shuffle) {
+                unshuffledQueue = new ArrayList<>(queue);
+                TrackItem current = queueIndex >= 0 && queueIndex < queue.size() ? queue.get(queueIndex) : null;
+                List<TrackItem> rest = new ArrayList<>(queue);
+                if (current != null) rest.remove(current);
+                Collections.shuffle(rest);
+                if (current != null) rest.add(0, current);
+                queue.clear();
+                queue.addAll(rest);
+                queueIndex = current != null ? 0 : -1;
+            } else if (!unshuffledQueue.isEmpty()) {
+                TrackItem current = queueIndex >= 0 && queueIndex < queue.size() ? queue.get(queueIndex) : null;
+                queue.clear();
+                queue.addAll(unshuffledQueue);
+                queueIndex = current != null ? Math.max(0, queue.indexOf(current)) : -1;
+                unshuffledQueue = new ArrayList<>();
+            }
+        }
+        render();
     }
 
     private void render() {

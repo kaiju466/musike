@@ -6,6 +6,7 @@ import { desktop, type DesktopPresence } from "../lib/desktop";
 import { shuffled } from "../lib/format";
 import { offTopicSegments, type Segment } from "../lib/sponsorblock";
 import type { Track } from "../lib/types";
+import { syncNativeQueue } from "../native/media";
 import { useLibrary } from "../stores/library";
 import { openSettings } from "../stores/system";
 import { toast } from "../stores/ui";
@@ -281,6 +282,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       duration: track.duration,
       buffered: 0,
     });
+    syncNativeQueue(s.queue, index);
     // A loud track is turned down from its first second when its factor is known (looked up with the
     // previous track); otherwise as soon as it arrives.
     const mediaId = mediaIdFor(track, kind);
@@ -420,18 +422,21 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   // A stream URL that expired mid-song gets one fresh try from the same spot before giving up.
-  let retriedToken = -1;
+  let retriedIndex = -1;
 
   function onError(media: HTMLMediaElement) {
     const mine = token;
     const url = media.currentSrc || media.src;
-    if (capabilities.retryOnError && retriedToken !== mine) {
+    if (capabilities.retryOnError && retriedIndex !== get().index) {
       const at = media.currentTime || get().position;
-      load(get().index, { startAt: at, autoplay: true });
-      retriedToken = token;
+      retriedIndex = get().index;
+      void explainStreamError(url).then(() => {
+        if (mine === token) load(get().index, { startAt: at, autoplay: true });
+      });
       return;
     }
     set({ status: "error" });
+    console.error("stream error", media.error?.code, media.error?.message, url.split("?")[0], url.match(/[?&]itag=(\d+)/)?.[1]);
     explainStreamError(url).then(({ message, code }) => {
       if (mine === token) report(message, code);
     });
@@ -827,8 +832,8 @@ function setMetadata(track: Track) {
  *  reporting a pause between tracks would let Android stop the app in the background. */
 function syncSystemMedia() {
   if (!systemMedia) return;
-  const { status, position, duration } = usePlayer.getState();
-  systemMedia.setState({ playing: status === "playing" || status === "loading", position, duration });
+  const { status, position, duration, shuffle } = usePlayer.getState();
+  systemMedia.setState({ playing: status === "playing" || status === "loading", position, duration, shuffle });
 }
 
 function syncPlaybackState() {
@@ -852,12 +857,36 @@ function syncPositionState() {
 
 if (systemMedia) {
   const p = () => usePlayer.getState();
-  systemMedia.onAction((action, position) => {
+  systemMedia.onAction((action, position, trackId) => {
     if (action === "play" && p().status !== "playing") p().toggle();
     else if (action === "pause" && p().status === "playing") p().toggle();
-    else if (action === "next") p().next();
+    else if (action === "next" && trackId) {
+      const s = p();
+      const at = s.queue.findIndex((t) => t.id === trackId);
+      if (at >= 0 && at !== s.index) s.playTrack(s.queue[at]);
+    } else if (action === "previous" && trackId) {
+      const s = p();
+      const at = s.queue.findIndex((t) => t.id === trackId);
+      if (at >= 0 && at !== s.index) s.playTrack(s.queue[at]);
+    } else if (action === "next") p().next();
     else if (action === "previous") p().prev();
+    else if (action === "shuffle") p().toggleShuffle();
+    else if (action === "shufflePlaylist" && trackId) {
+      const playlist = useLibrary.getState().playlists.find((item) => item.id === trackId);
+      if (playlist?.tracks.length) p().playList(shuffled(playlist.tracks), 0);
+    }
     else if (action === "seek" && position != null) p().seek(position);
+    else if (action === "playTrack" && trackId) {
+      const library = useLibrary.getState();
+      const track = [...library.favorites, ...library.history, ...library.playlists.flatMap((playlist) => playlist.tracks)].find(
+        (item) => item.id === trackId,
+      );
+      console.info("[MusikePlayback] playTrack action", { trackId, found: !!track, libraryLoaded: library.status });
+      if (track) p().playTrack(track);
+    }
+  });
+  usePlayer.subscribe((state, previous) => {
+    if (state.shuffle !== previous.shuffle) syncSystemMedia();
   });
 }
 
